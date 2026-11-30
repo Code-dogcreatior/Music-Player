@@ -1,6 +1,6 @@
 fastapi
 uvicorn
-musicdl==2.13.6
+musicdl==2.14.2
 requests
 pyinstaller
 mutagen

@@ -93,23 +93,30 @@ class MusicSourceFallbackTests(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 4)
         self.assertNotIn("X-Old", kwargs["headers"])
 
-    def test_qq_fast_playback_prefers_vkeys_when_tang_is_down(self):
-        expected = SimpleNamespace(with_valid_download_url=True, lyric="")
-        client = SimpleNamespace(source="QQMusicClient")
-        search_result = {"mid": "song-mid"}
+    @patch("backend.music_service.musicdl.MusicClient")
+    def test_init_keeps_native_qq_and_netease_parsers(self, music_client_cls):
+        original_qq_third = object()
+        original_qq_official = object()
+        original_netease_third = object()
+        qq = SimpleNamespace(
+            _parsewiththirdpartapis=original_qq_third,
+            _parsewithofficialapiv1=original_qq_official,
+        )
+        netease = SimpleNamespace(_parsewiththirdpartapis=original_netease_third)
+        music_client_cls.return_value.music_clients = {
+            "QQMusicClient": qq,
+            "NeteaseMusicClient": netease,
+        }
 
-        with (
-            patch.object(self.service, "_parse_qq_vkeys", return_value=expected) as vkeys,
-            patch.object(self.service, "_parse_qq_tang") as tang,
-            patch.object(self.service, "_parse_qq_lx_url") as huibq,
-            patch.object(self.service, "_supplement_qq_lyric", side_effect=lambda *_args, **_kwargs: expected),
-        ):
-            song = self.service._parse_qq_fast_playback(client, search_result, {"timeout": 3})
+        self.service.init_music_client(
+            selected_sources=["QQMusicClient", "NeteaseMusicClient"],
+            limit=5,
+            save_dir=".",
+        )
 
-        self.assertIs(song, expected)
-        vkeys.assert_called_once()
-        tang.assert_not_called()
-        huibq.assert_not_called()
+        self.assertIs(qq._parsewiththirdpartapis, original_qq_third)
+        self.assertIs(qq._parsewithofficialapiv1, original_qq_official)
+        self.assertIs(netease._parsewiththirdpartapis, original_netease_third)
 
     def test_kuwo_prefers_https_third_party_fallback(self):
         expected = SimpleNamespace(

@@ -150,53 +150,10 @@ class MusicService:
             clients_threadings=clients_threadings,
         )
 
-        # 应用各音乐源的优化
-        self._tune_qq_client(music_client)
-        self._tune_netease_client(music_client)
+        # 酷我仍限制为能在浏览器播放的 HTTPS 解析；QQ/网易等不再走“只求快、可能没直链”的空解析。
         self._tune_kuwo_client(music_client)
-        self._tune_all_sources(music_client)
 
         return music_client
-
-    def _tune_qq_client(self, music_client):
-        qq_client = getattr(music_client, "music_clients", {}).get("QQMusicClient")
-        if not qq_client or SongInfo is None:
-            return
-        if not hasattr(qq_client, "_codex_original_parsewiththirdpartapis"):
-            qq_client._codex_original_parsewiththirdpartapis = qq_client._parsewiththirdpartapis
-        if not hasattr(qq_client, "_codex_original_parsewithofficialapiv1"):
-            qq_client._codex_original_parsewithofficialapiv1 = qq_client._parsewithofficialapiv1
-
-        def fast_parsewiththirdpartapis(client_self, search_result, request_overrides=None):
-            request_overrides = request_overrides or {}
-            return self._parse_qq_fast_playback(client_self, search_result, request_overrides)
-
-        def fast_parsewithofficialapiv1(client_self, search_result, song_info_flac=None, *args, **kwargs):
-            if song_info_flac is not None and getattr(song_info_flac, "with_valid_download_url", False):
-                return song_info_flac
-            return SongInfo(source=client_self.source, raw_data={"search": search_result, "download": {}, "lyric": {}})
-
-        qq_client._parsewiththirdpartapis = MethodType(fast_parsewiththirdpartapis, qq_client)
-        qq_client._parsewithofficialapiv1 = MethodType(fast_parsewithofficialapiv1, qq_client)
-
-    def _tune_netease_client(self, music_client):
-        """优化网易云音乐客户端，跳过耗时的第三方API调用"""
-        netease_client = getattr(music_client, "music_clients", {}).get("NeteaseMusicClient")
-        if not netease_client or SongInfo is None:
-            return
-
-        # 保存原始方法
-        if not hasattr(netease_client, "_codex_original_parsewiththirdpartapis"):
-            if hasattr(netease_client, "_parsewiththirdpartapis"):
-                netease_client._codex_original_parsewiththirdpartapis = netease_client._parsewiththirdpartapis
-
-        # 快速解析：跳过第三方API，直接返回基本信息
-        def fast_parse_netease(client_self, search_result, request_overrides=None):
-            # 直接返回简化的SongInfo，跳过耗时的第三方API调用
-            return SongInfo(source=client_self.source, raw_data={"search": search_result, "download": {}, "lyric": {}})
-
-        if hasattr(netease_client, "_parsewiththirdpartapis"):
-            netease_client._parsewiththirdpartapis = MethodType(fast_parse_netease, netease_client)
 
     def _tune_kuwo_client(self, music_client):
         """优先使用仍可在浏览器播放的酷我 HTTPS 解析地址。"""
@@ -229,39 +186,6 @@ class MusicService:
 
         if hasattr(kuwo_client, "_parsewiththirdpartapis"):
             kuwo_client._parsewiththirdpartapis = MethodType(fast_parse_kuwo, kuwo_client)
-
-    def _tune_all_sources(self, music_client):
-        """为所有其他音乐源添加通用优化"""
-        if not SongInfo:
-            return
-
-        # 需要优化的音乐源列表（除了已经单独优化的QQ、网易云、酷我）
-        sources_to_optimize = [
-            "QianqianMusicClient", "BodianMusicClient", "StreetVoiceMusicClient",
-            "SpotifyMusicClient", "AppleMusicClient", "YoutubeMusicClient",
-            "TIDALMusicClient", "DeezerMusicClient", "QobuzMusicClient",
-            "SoundCloudMusicClient", "JooxMusicClient", "MoovMusicClient",
-            "JiosaavnMusicClient", "JamendoMusicClient", "FMAMusicClient",
-            "OpengameartMusicClient", "SodaMusicClient", "KugouMusicClient",
-            "SunoMusicClient", "BilibiliMusicClient", "FiveSingMusicClient"
-        ]
-
-        for source_name in sources_to_optimize:
-            client = getattr(music_client, "music_clients", {}).get(source_name)
-            if not client:
-                continue
-
-            # 保存原始方法
-            if not hasattr(client, "_codex_original_parsewiththirdpartapis"):
-                if hasattr(client, "_parsewiththirdpartapis"):
-                    client._codex_original_parsewiththirdpartapis = client._parsewiththirdpartapis
-
-            # 快速解析：跳过第三方API
-            def fast_parse_generic(client_self, search_result, request_overrides=None):
-                return SongInfo(source=client_self.source, raw_data={"search": search_result, "download": {}, "lyric": {}})
-
-            if hasattr(client, "_parsewiththirdpartapis"):
-                client._parsewiththirdpartapis = MethodType(fast_parse_generic, client)
 
     def _song_get(self, song_info, key, default=None):
         if isinstance(song_info, dict):
@@ -582,30 +506,6 @@ class MusicService:
             )
         except Exception:
             return empty
-
-    def _parse_qq_fast_playback(self, client_self, search_result: dict, request_overrides=None):
-        request_overrides = request_overrides or {}
-        empty = SongInfo(source=client_self.source, raw_data={"search": search_result, "download": {}, "lyric": {}})
-        # QQ：vkeys 优先；tang / huibq 仅作兜底（2026-11 实测 tang SSL 失败、huibq 已停服）。
-        parsers = (
-            lambda: self._parse_qq_vkeys(client_self, search_result, (8, 10), request_overrides),
-            lambda: self._parse_qq_tang(client_self, search_result, request_overrides),
-            lambda: self._parse_qq_lx_url(
-                client_self,
-                search_result,
-                "320k",
-                "huibq",
-                {**dict(request_overrides), "timeout": min(int((request_overrides or {}).get("timeout") or 3), 2)},
-            ),
-        )
-        for parse in parsers:
-            try:
-                song_info = parse()
-            except Exception:
-                continue
-            if self._is_valid_song_info(song_info):
-                return self._supplement_qq_lyric(client_self, song_info, search_result, request_overrides)
-        return empty
 
     def prefer_download_quality(self, music_client, song_info):
         if self._song_get(song_info, "source") != "QQMusicClient":
